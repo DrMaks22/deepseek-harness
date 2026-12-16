@@ -503,14 +503,34 @@
   border-color: var(--dsw-alias-border-l2);
 }
 
-/* Auto-growing free-text answer (see AnswerField): mirror and textarea share
-   one grid cell, the mirror sizes it, and the textarea stretches to it. The
-   two layers MUST keep identical type, padding and wrapping — a mismatch
-   makes the box the wrong height for the text the user is typing. */
-.field {
-  display: grid;
+.fieldLayout {
+  display: flex;
+  flex-wrap: wrap;
   min-width: 0;
   --dsh-answer-field-padding: 0;
+}
+
+/* The editor grows with its mirror and keeps room for the trailing actions.
+   The two grid layers share type, padding and wrapping. */
+.field {
+  display: grid;
+  flex: 1 1 120px;
+  min-width: 0;
+}
+
+.answerActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 4px;
+  max-inline-size: 100%;
+  margin-inline-start: auto;
+}
+
+.customBlock .answerActions {
+  align-self: flex-start;
+  margin-block-start: 8px;
 }
 
 .field > * {
@@ -567,16 +587,19 @@
    edges align with the title's 24px inset; two lines are reserved before the
    answer starts growing. */
 .customBlock {
-  min-height: 64px;
   flex-shrink: 0;
   margin: 0 12px;
-  border: 0.5px solid var(--dsw-alias-border-l4);
-  border-radius: var(--dsw-radius-lg);
-  background: var(--dsw-alias-bg-module-platform);
   --dsh-answer-field-padding: 8px 12px;
 }
 
-.customBlock:focus-within {
+.customBlock > .field {
+  min-height: 64px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-bg-module-platform);
+}
+
+.customBlock:focus-within > .field {
   border-color: var(--dsw-alias-state-business-primary);
 }
 

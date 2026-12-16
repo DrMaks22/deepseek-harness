@@ -1,6 +1,9 @@
 .trigger { width: 28px; padding: 0; flex: none; }
 .triggerAnchor { display: inline-flex; flex: none; }
 .captureRow { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; min-height: 34px; }
+.compactCaptureRow { width: min(100%, 180px); gap: 6px; flex-wrap: wrap; }
+.compactCaptureRow .activityMessage { min-width: min(100%, 54px); }
+.compactFeedback .activityMessage { order: 1; flex-basis: 100%; display: block; white-space: normal; overflow-wrap: anywhere; }
 .roundButton { width: 32px; height: 32px; padding: 0; border-radius: 50%; corner-shape: round; flex: none; background: var(--dsw-specific-selector); }
 @media (hover: hover) {
   .roundButton:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover-solid); }

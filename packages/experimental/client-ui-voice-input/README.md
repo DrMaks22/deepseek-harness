@@ -35,6 +35,8 @@ Before downloading or retrying, **Model download source** offers Automatic and t
 
 `pluginNavigation` is optional: the plugin starts without it, and the setup dialog offers the details button only while the service is present.
 
+Editable question answers share the same microphone, input device, language, and recognition provider. Stop inserts into the current answer without sending or moving to the next question. A changed answer keeps the transcript available for explicit insertion. Leaving the question stops capture and discards pending transcription. Approval and read-only cards do not offer dictation.
+
 -----
 
 Activation prompts use the shared modal description, so the heading and explanatory text form one group above the actions.

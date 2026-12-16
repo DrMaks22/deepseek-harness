@@ -1,8 +1,8 @@
-/** Click-to-record toolbar activity; transcripts remain in the original Session draft. */
+/** Click-to-record controls for a conversation draft or an editable question answer. */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
 import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
-import type { TokenSpan } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type {} from '@deepseek-ai/dsh-client-ui-user-questions/client'
 import type { TranscriptionRequest } from '@deepseek-ai/dsh-experimental-api-speech-to-text/types'
 import type {
   SpeechPreparationOptions, SpeechProviderId, SpeechProviderView, SpeechSelection, SpeechSelectionPatch, Transcript,
@@ -51,13 +51,23 @@ export interface VoiceInputInjected extends VoiceInputActions {
 export type VoiceInputProps = Pick<PropsRuntime<'conversation.input.activity'>, 'sessionId' | 'inputActions' | 'locked' | 'onActiveChange'>
   & PropsLocale<typeof NS> & InjectFace<VoiceInputInjected>
 
+type QuestionVoiceInputProps = Pick<PropsRuntime<'conversation.question.answer.actions'>, 'sessionId' | 'captureInsertion' | 'holdWait'>
+  & PropsLocale<typeof NS> & InjectFace<VoiceInputInjected>
+
+type DictationProps = Omit<VoiceInputProps, 'inputActions' | 'onActiveChange'> & {
+  captureInsertion: QuestionVoiceInputProps['captureInsertion']
+  holdWait?: QuestionVoiceInputProps['holdWait']
+  onActiveChange?: VoiceInputProps['onActiveChange']
+  compact?: boolean
+}
+
 type Phase = 'idle' | 'requesting' | 'recording' | 'transcribing' | 'feedback'
 /** Recovery offered beside a classified failure; switching to local recognition names its target. */
 type FeedbackAction = { readonly kind: 'sign-in' } | { readonly kind: 'use-local'; readonly provider: SpeechProviderView }
 interface ActiveRecording {
   readonly capture: Recording
   readonly abort: AbortController
-  readonly span: TokenSpan
+  readonly insertText: (text: string) => boolean
   readonly selection: SpeechSelection
   /** Whether the provider this recording was sent to processes audio in the cloud, fixed when recording starts. */
   readonly cloud: boolean
@@ -73,9 +83,30 @@ async function disposeRecording(capture: Recording): Promise<void> {
   }
 }
 
-/** Render a compact microphone or an expanded capture, transcription, or retry row. */
-export function VoiceInput({ sessionId, inputActions, locked, onActiveChange, createRecording, transcribe, openSettings,
-  configure, signIn, useSpeechReadiness, usePluginNavigation, useAccountSignIn, t }: VoiceInputProps) {
+/**
+ * Use the original conversation draft revision for chat dictation.
+ * @param props - composer slot props and voice actions.
+ * @returns the composer microphone and its recording controls.
+ */
+export function VoiceInput({ inputActions, ...props }: VoiceInputProps) {
+  const captureInsertion = useCallback(() => {
+    const span = inputActions.captureInsertion()
+    return (text: string) => inputActions.insertText(text, span)
+  }, [inputActions])
+  return <DictationControl {...props} captureInsertion={captureInsertion} />
+}
+
+/**
+ * Use only the question's draft capability, never the conversation composer.
+ * @param props - editable answer slot props and voice actions.
+ * @returns the microphone scoped to the mounted question field.
+ */
+export function QuestionVoiceInput(props: QuestionVoiceInputProps) {
+  return <DictationControl {...props} locked={false} compact />
+}
+
+function DictationControl({ sessionId, captureInsertion, holdWait, locked, onActiveChange, compact, createRecording,
+  transcribe, openSettings, configure, signIn, useSpeechReadiness, usePluginNavigation, useAccountSignIn, t }: DictationProps) {
   const readiness = useSpeechReadiness(value => value), catalog = readiness.catalog
   const navigable = usePluginNavigation(present => present)
   const signInPresent = useAccountSignIn(present => present)
@@ -92,16 +123,36 @@ export function VoiceInput({ sessionId, inputActions, locked, onActiveChange, cr
   const [setupOpen, setSetupOpen] = useState(false)
   useEffect(() => { if (usable) setSetupOpen(false) }, [usable])
   const current = useRef<ActiveRecording>(undefined), generation = useRef(0)
+  const controls = useRef<HTMLDivElement>(null), cancelButton = useRef<HTMLButtonElement>(null)
+  const triggerButton = useRef<HTMLButtonElement>(null)
+  const nextFocus = useRef<'cancel' | 'trigger'>(undefined)
   const expanded = phase !== 'idle'
-  useLayoutEffect(() => { onActiveChange(expanded); return () => { onActiveChange(false) } }, [expanded, onActiveChange])
+  useLayoutEffect(() => { onActiveChange?.(expanded); return () => { onActiveChange?.(false) } }, [expanded, onActiveChange])
 
+  const restoreFocus = useCallback((button: HTMLButtonElement, target: 'cancel' | 'trigger'): void => {
+    if (nextFocus.current !== target) return
+    nextFocus.current = undefined
+    if (button.ownerDocument.activeElement === button.ownerDocument.body) button.focus({ preventScroll: true })
+  }, [])
+  const bindCancel = useCallback((button: HTMLButtonElement | null): void => {
+    cancelButton.current = button
+    if (button !== null) restoreFocus(button, 'cancel')
+  }, [restoreFocus])
+  const bindTrigger = useCallback((button: HTMLButtonElement | null): void => {
+    triggerButton.current = button
+    if (button !== null) restoreFocus(button, 'trigger')
+  }, [restoreFocus])
+  const focusTriggerOnIdle = useCallback((): void => {
+    if (compact && controls.current?.contains(controls.current.ownerDocument.activeElement)) nextFocus.current = 'trigger'
+  }, [compact])
   const cancel = useCallback((): void => {
+    focusTriggerOnIdle()
     generation.current++
     const active = current.current
     current.current = undefined
     if (active) { clearTimeout(active.timer); active.abort.abort(); void disposeRecording(active.capture) }
     setPending(''); setMessage(''); setAction(undefined); setPhase('idle'); setSetupOpen(false)
-  }, [])
+  }, [focusTriggerOnIdle])
   useEffect(() => {
     setPending(''); setMessage(''); setAction(undefined); setPhase('idle'); setSetupOpen(false)
     const blur = (): void => { if (current.current?.phase === 'recording') cancel() }
@@ -129,6 +180,9 @@ export function VoiceInput({ sessionId, inputActions, locked, onActiveChange, cr
   const finish = useCallback(async (): Promise<void> => {
     const active = current.current
     if (!active || active.phase !== 'recording') return
+    if (compact && controls.current?.contains(controls.current.ownerDocument.activeElement)) {
+      cancelButton.current?.focus({ preventScroll: true })
+    }
     active.phase = 'transcribing'
     const run = generation.current
     clearTimeout(active.timer); setPhase('transcribing')
@@ -148,18 +202,20 @@ export function VoiceInput({ sessionId, inputActions, locked, onActiveChange, cr
         return
       }
       if (result.value.text === '') { feedback(t('empty')); return }
-      if (!inputActions.insertText(result.value.text, active.span)) { setPending(result.value.text); feedback(t('conflict')); return }
+      if (!active.insertText(result.value.text)) { setPending(result.value.text); feedback(t('conflict')); return }
       setPhase('idle')
     } catch (failure) {
       await disposeRecording(active.capture)
       if (run === generation.current) feedback(failureText(failure, t))
     } finally { if (run === generation.current) current.current = undefined }
-  }, [feedback, inputActions, local, signInPresent, t, transcribe])
+  }, [compact, feedback, local, signInPresent, t, transcribe])
   const start = useCallback(async (): Promise<void> => {
     if (!catalog || !usable || locked || current.current) return
+    const insertText = captureInsertion()
+    if (insertText === undefined) return
     const run = ++generation.current
-    const active: ActiveRecording = { capture: createRecording(), abort: new AbortController(),
-      span: inputActions.captureInsertion(), selection: catalog.selection, cloud,
+    const active: ActiveRecording = { capture: createRecording(), abort: new AbortController(), insertText,
+      selection: catalog.selection, cloud,
       maxDurationSeconds: catalog.maxDurationSeconds, maxAudioBytes: catalog.maxAudioBytes, phase: 'requesting' }
     current.current = active
     setMessage(''); setPending(''); setAction(undefined); setPhase('requesting')
@@ -171,6 +227,7 @@ export function VoiceInput({ sessionId, inputActions, locked, onActiveChange, cr
         feedback(failureText(failure, t))
       })
       if (run !== generation.current || current.current !== active) return
+      holdWait?.()
       active.phase = 'recording'
       setPhase('recording')
       active.timer = setTimeout(() => { void finish() }, active.maxDurationSeconds * 1000)
@@ -178,24 +235,39 @@ export function VoiceInput({ sessionId, inputActions, locked, onActiveChange, cr
       await disposeRecording(active.capture)
       if (run === generation.current) { current.current = undefined; feedback(failureText(failure, t)) }
     }
-  }, [catalog, cloud, createRecording, feedback, finish, inputActions, locked, t, usable])
+  }, [captureInsertion, catalog, cloud, createRecording, feedback, finish, holdWait, locked, t, usable])
   const guidance = voiceGuidance(catalog, readiness.connected)
   const applyLocalProvider = useCallback((target: SpeechProviderView): void => {
+    focusTriggerOnIdle()
     setSetupOpen(false); setAction(undefined); setPhase('idle'); setSwitching(target.id)
     void configure({ providerId: target.id }).then(() => {
       if (target.preparation.phase === 'unprepared' && navigable) openSettings()
-    }, (failure: unknown) => { setSwitching(undefined); feedback(failureText(failure, t)) })
-  }, [configure, feedback, navigable, openSettings, t])
-  const requestSignIn = (): void => { setSetupOpen(false); setAction(undefined); setPhase('idle'); signIn() }
+    }, (failure: unknown) => {
+      const trigger = triggerButton.current
+      if (compact && trigger !== null && trigger.ownerDocument.activeElement === trigger) nextFocus.current = 'cancel'
+      setSwitching(undefined)
+      feedback(failureText(failure, t))
+    })
+  }, [compact, configure, feedback, focusTriggerOnIdle, navigable, openSettings, t])
+  const requestSignIn = (): void => { focusTriggerOnIdle(); setSetupOpen(false); setAction(undefined); setPhase('idle'); signIn() }
   const preventTriggerMouseDown = useCallback((event: MouseEvent<HTMLButtonElement>): void => { event.preventDefault() }, [])
-  const startOrSetup = useCallback((): void => { if (usable) void start(); else setSetupOpen(true) }, [start, usable])
+  const startOrSetup = useCallback((event: MouseEvent<HTMLButtonElement>): void => {
+    if (!usable) { setSetupOpen(true); return }
+    if (compact) nextFocus.current = event.currentTarget.ownerDocument.activeElement === event.currentTarget ? 'cancel' : undefined
+    void start()
+  }, [compact, start, usable])
   const dismissSetup = useCallback((): void => { setSetupOpen(false) }, [])
   const openSetupDetails = useCallback((): void => { setSetupOpen(false); openSettings() }, [openSettings])
   const stopRecording = useCallback((): void => { void finish() }, [finish])
   const insertPending = useCallback((): void => {
-    if (inputActions.insertText(pending, inputActions.captureInsertion())) { setPending(''); setPhase('idle') }
-  }, [inputActions, pending])
-  const retryRecording = useCallback((): void => { void start() }, [start])
+    if (captureInsertion()?.(pending)) { setPending(''); setPhase('idle') }
+  }, [captureInsertion, pending])
+  const retryRecording = useCallback((): void => {
+    if (compact && controls.current?.contains(controls.current.ownerDocument.activeElement)) {
+      cancelButton.current?.focus({ preventScroll: true })
+    }
+    void start()
+  }, [compact, start])
   const applyLocal = useCallback((): void => {
     /* v8 ignore next -- the setup dialog offers this only while a local provider is installed */
     if (local === undefined) return
@@ -208,7 +280,7 @@ export function VoiceInput({ sessionId, inputActions, locked, onActiveChange, cr
   }, [action, applyLocalProvider])
   if (!expanded) return <>
     <Tooltip label={t(cloud ? 'dictateCloud' : 'dictate')} disabled={!usable} side="top" portal>
-      <span className={css.triggerAnchor}><Button className={css.trigger} size="sm" disabled={locked}
+      <span className={css.triggerAnchor}><Button ref={bindTrigger} type="button" className={css.trigger} size="sm" disabled={locked}
         aria-label={t(usable ? 'start' : 'setupPrompt.trigger')} aria-haspopup={usable ? undefined : 'dialog'}
         onMouseDown={preventTriggerMouseDown}
         onClick={startOrSetup}><IconMicrophoneOutlineRegular size={18} /></Button></span>
@@ -219,8 +291,9 @@ export function VoiceInput({ sessionId, inputActions, locked, onActiveChange, cr
       onSignIn={signInPresent ? requestSignIn : undefined}
       onUseLocal={local === undefined ? undefined : applyLocal} t={t} />
   </>
-  return <div className={css.captureRow} data-voice-activity={phase}>
-    <Button type="button" className={css.roundButton} size="sm" aria-label={t(pending ? 'discard' : 'cancel')}
+  const rowClass = [css.captureRow, compact && css.compactCaptureRow, compact && phase === 'feedback' && css.compactFeedback].filter(Boolean).join(' ')
+  return <div ref={controls} className={rowClass} data-voice-activity={compact ? undefined : phase}>
+    <Button ref={bindCancel} type="button" className={css.roundButton} size="sm" aria-label={t(pending ? 'discard' : 'cancel')}
       onClick={cancel}><IconCloseOutlineRegular size={14} /></Button>
     {phase === 'recording' ? <Waveform recording={current.current?.capture} label={t('recording')} />
       : <span className={css.activityMessage} role="status" title={pending || message}>

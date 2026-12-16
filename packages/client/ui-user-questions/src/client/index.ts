@@ -33,7 +33,7 @@ import { QuestionReplyView } from './QuestionReplyView.tsx'
 import { en, ja, es, fr, de, ru, pt, zh, type QuestionKey } from './locales.ts'
 
 export type {
-  PendingQuestion, PlanReview, QuestionAnswer, QuestionComposerProps, QuestionWait,
+  PendingQuestion, PlanReview, QuestionAnswer, QuestionAnswerActions, QuestionComposerProps, QuestionWait,
 } from './contract/slots.ts'
 export type { QuestionKey } from './locales.ts'
 
@@ -454,7 +454,10 @@ export function apply(ctx: ClientContext): void {
           binding.ctx.get('conversation')?.input.requestDraftInitialization(binding, { prompt: text, whenDraftExists: 'append' })
         },
       }),
-      children: { 'conversation.plan-review.actions': { kind: 'list', scope: 'session' } },
+      children: {
+        'conversation.plan-review.actions': { kind: 'list', scope: 'session' },
+        'conversation.question.answer.actions': { kind: 'list', scope: 'session' },
+      },
     },
     QuestionComposer,
   ))

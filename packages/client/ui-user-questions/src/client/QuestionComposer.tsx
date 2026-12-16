@@ -11,7 +11,7 @@ import {
 import { planReviewOf, type QuestionAnswer, type QuestionCardSnapshot, type QuestionComposerProps } from './contract/slots.ts'
 import type { PendingQuestion } from './contract/slots.ts'
 import type { AskUserQuestionAnswerItem } from '@deepseek-ai/dsh-user-questions/types'
-import type { QuestionDraftAnswer, QuestionDraftProgress } from './draft-store.ts'
+import { isQuestionDraftProgress, type QuestionDraftAnswer, type QuestionDraftProgress } from './draft-store.ts'
 import { PlanReviewPanel } from './PlanReviewPanel.tsx'
 import { answerBlockText } from './question-reply.ts'
 import css from './QuestionComposer.module.css'
@@ -98,22 +98,6 @@ function recordedOptionLabel(question: PendingQuestion['questions'][number], val
   return option?.label ?? value
 }
 
-/** Accept persisted progress only when it still describes this question batch. */
-function isQuestionDraftProgress(value: unknown, questionCount: number): value is QuestionDraftProgress {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
-  const progress = value as Record<string, unknown>
-  if (typeof progress.index !== 'number' || !Number.isInteger(progress.index)
-    || progress.index < 0 || progress.index >= questionCount
-    || !Array.isArray(progress.drafts) || progress.drafts.length !== questionCount
-    || (progress.wait !== undefined && progress.wait !== 'editing' && progress.wait !== 'waiting')) return false
-  return progress.drafts.every((item: unknown) => {
-    if (typeof item !== 'object' || item === null || Array.isArray(item)) return false
-    const draft = item as Record<string, unknown>
-    return Array.isArray(draft.selected) && draft.selected.every((label: unknown) => typeof label === 'string')
-      && typeof draft.custom === 'string' && typeof draft.skipped === 'boolean'
-  })
-}
-
 /** Return whether a text-field key event belongs to an active IME composition. */
 function isComposing(event: KeyboardEvent<HTMLTextAreaElement>): boolean {
   // keyCode 229 is the legacy IME-composition signal engines emit without isComposing.
@@ -138,6 +122,10 @@ interface AnswerFieldProps {
   onChange: (event: ChangeEvent<HTMLTextAreaElement>) => void
   /** Called with each key press, before the browser's own handling. */
   onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void
+  /** The native editor, used only by its own answer actions. */
+  editor: RefObject<HTMLTextAreaElement | null>
+  /** The active question's action slot inputs, absent when the draft is not actionable. */
+  actions?: QuestionAnswerActionProps | undefined
 }
 
 /**
@@ -171,33 +159,96 @@ function CustomAnswerField({ index, answered, ...field }: Omit<AnswerFieldProps,
  */
 function AnswerField(props: AnswerFieldProps) {
   return (
-    <div className={clsx(css.field, props.variant === 'inline' ? css.customInline : css.customBlock)}>
-      <div aria-hidden className={css.fieldMirror}>{`${props.value}\n`}</div>
-      <textarea
-        autoFocus={props.autoFocus}
-        className={css.fieldInput}
-        value={props.value}
-        disabled={props.disabled}
-        rows={1}
-        placeholder={props.placeholder}
-        onFocus={props.onFocus}
-        onChange={props.onChange}
-        onKeyDown={props.onKeyDown}
-      />
+    <div className={clsx(css.fieldLayout, props.variant === 'inline' ? css.customInline : css.customBlock)}>
+      <div className={css.field}>
+        <div aria-hidden className={css.fieldMirror}>{`${props.value}\n`}</div>
+        <textarea
+          ref={props.editor}
+          autoFocus={props.autoFocus}
+          className={css.fieldInput}
+          value={props.value}
+          disabled={props.disabled}
+          rows={1}
+          placeholder={props.placeholder}
+          onFocus={props.onFocus}
+          onChange={props.onChange}
+          onKeyDown={props.onKeyDown}
+        />
+      </div>
+      {props.actions !== undefined && (
+        <QuestionAnswerActions key={`${props.actions.index}:${props.actions.channel}:${props.actions.delivery}`} {...props.actions} />
+      )}
     </div>
   )
 }
 
+interface QuestionAnswerActionProps {
+  readonly index: number
+  readonly delivery: number
+  readonly channel: Exclude<QuestionCardSnapshot['channel'], 'none'>
+  readonly editor: AnswerFieldProps['editor']
+  readonly revision: RefObject<number>
+  readonly pending: PendingQuestion
+  readonly draft: QuestionDraftAnswer
+  readonly updateCustom: (text: string) => void
+  readonly takeTime: () => void
+  readonly renderSlot: QuestionComposerProps['renderSlot']
+}
+
+/** The accessory remounts for each question occurrence without remounting the textarea. */
+function QuestionAnswerActions({
+  channel, delivery, draft, editor, pending, revision, updateCustom, takeTime, renderSlot,
+}: QuestionAnswerActionProps) {
+  const current = useRef<(
+    Pick<QuestionAnswerActionProps, 'draft' | 'pending' | 'takeTime' | 'updateCustom'> & { node: HTMLDivElement }
+  ) | null>(null)
+  const bind = useCallback((node: HTMLDivElement | null) => {
+    current.current = node === null ? null : { draft, pending, takeTime, updateCustom, node }
+  }, [draft, pending, takeTime, updateCustom])
+
+  const active = useCallback(() => {
+    const live = current.current
+    const field = editor.current
+    const card = pending.snapshot()
+    if (live?.pending !== pending || field === null || field.disabled || card.closed
+      || card.channel !== channel || pending.waterfallRevision !== delivery) return undefined
+    return { ...live, field }
+  }, [channel, delivery, editor, pending])
+
+  const captureInsertion = useCallback(() => {
+    const captured = active()
+    if (captured === undefined) return undefined
+    const { field } = captured
+    const version = revision.current
+    const { selectionStart, selectionEnd, value } = field
+    return (text: string): boolean => {
+      const latest = active()
+      if (latest === undefined || latest.field !== field || latest.draft !== captured.draft
+        || revision.current !== version || field.value !== value) return false
+      if (latest.node.contains(field.ownerDocument.activeElement)) field.focus({ preventScroll: true })
+      field.setRangeText(text, selectionStart, selectionEnd, 'end')
+      latest.updateCustom(field.value)
+      return true
+    }
+  }, [active, revision])
+
+  const holdWait = useCallback(() => {
+    const target = active()
+    if (target === undefined) return
+    target.pending.snapshot().autoReject?.hold()
+    target.takeTime()
+  }, [active])
+  return <div ref={bind} className={css.answerActions}>
+    {renderSlot('conversation.question.answer.actions', { captureInsertion, holdWait })}
+  </div>
+}
+
 /** The custom answer row of a question with options: its selection marker beside the free-text field. */
-function InlineAnswerRow({ custom, selectedCount, multiSelect, locked, onChange, onKeyDown, t }: {
-  readonly custom: string
+function InlineAnswerRow({ selectedCount, multiSelect, ...field }: Omit<AnswerFieldProps, 'variant'> & {
   readonly selectedCount: number
   readonly multiSelect: boolean
-  readonly locked: boolean
-  readonly onChange: (event: ChangeEvent<HTMLTextAreaElement>) => void
-  readonly onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void
-  readonly t: QuestionFlowProps['t']
 }) {
+  const custom = field.value
   return (
     <div
       className={clsx(
@@ -220,14 +271,7 @@ function InlineAnswerRow({ custom, selectedCount, multiSelect, locked, onChange,
             <IconEditOutlineRegular size={12} />
           </span>
         )}
-      <AnswerField
-        variant="inline"
-        value={custom}
-        disabled={locked}
-        placeholder={t('custom.placeholder')}
-        onChange={onChange}
-        onKeyDown={onKeyDown}
-      />
+      <AnswerField {...field} variant="inline" />
     </div>
   )
 }
@@ -259,6 +303,7 @@ export function QuestionComposer(props: QuestionComposerProps) {
         useQuestionCard={props.useQuestionCard}
         actions={props.actions}
         appendToDraft={props.appendToDraft}
+        renderSlot={props.renderSlot}
       />
     )
     : <PlanReviewPanel key={question.key} pending={question} review={review} t={props.t} renderSlot={props.renderSlot} />
@@ -266,7 +311,7 @@ export function QuestionComposer(props: QuestionComposerProps) {
 
 type QuestionFlowProps =
   { pending: PendingQuestion }
-  & Pick<QuestionComposerProps, 't' | 'useStore' | 'useQuestionCard' | 'actions' | 'appendToDraft'>
+  & Pick<QuestionComposerProps, 't' | 'useStore' | 'useQuestionCard' | 'actions' | 'appendToDraft' | 'renderSlot'>
 
 /**
  * Whether a selection still names the options a draft started with, in the same order.
@@ -336,7 +381,7 @@ function movesAnswers(pending: PendingQuestion): boolean {
   return pending.withdrawn() && pending.snapshot().state !== 'continued'
 }
 
-function QuestionFlow({ pending, t, useStore, useQuestionCard, actions, appendToDraft }: QuestionFlowProps) {
+function QuestionFlow({ pending, t, useStore, useQuestionCard, actions, appendToDraft, renderSlot }: QuestionFlowProps) {
   const descriptionIdPrefix = useId()
   const questions = pending.questions
   // A read-only card built from a settled call's transcript: the same panel
@@ -425,6 +470,8 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions, appendTo
   // the input, so focus is granted once per question index.
   const focusedQuestions = useRef(new Set<number>())
   const answerSurface = useRef<HTMLDivElement>(null)
+  const answerEditor = useRef<HTMLTextAreaElement>(null)
+  const answerRevision = useRef(0)
   // Every navigation write stays in bounds and drafts mirrors questions 1:1.
   // oxlint-disable-next-line typescript/no-non-null-assertion
   const question = questions[index]!
@@ -445,6 +492,7 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions, appendTo
   }
 
   const replaceProgress = useCallback((nextIndex: number, nextDrafts: QuestionDraftAnswer[]): void => {
+    answerRevision.current += 1
     if (nextIndex !== index) {
       // Another question starts at its top with its long copy collapsed.
       if (answerSurface.current !== null) answerSurface.current.scrollTop = 0
@@ -460,8 +508,8 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions, appendTo
   const takeTime = useCallback((): void => {
     waitDisposition.current = 'waiting'
     pending.takeTime()
-    replaceProgress(index, drafts)
-  }, [drafts, index, pending, replaceProgress])
+    actions.holdWait(pending.key, { index, drafts })
+  }, [actions, drafts, index, pending])
 
   const engage = useCallback((): void => {
     if (waitDisposition.current !== undefined) return
@@ -499,6 +547,7 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions, appendTo
   }, [pending])
 
   const dismissFlow = (): void => {
+    answerRevision.current += 1
     // A tool-call-keyed panel only leaves the seat; nothing is sent and nothing
     // is persisted, and the tool call row brings it back.
     if (pending.dismissal === 'hide') {
@@ -563,6 +612,7 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions, appendTo
     const answer: QuestionAnswer = {
       answers: questions.map((item, itemIndex) => submittedAnswer(item, values[itemIndex] as QuestionDraftAnswer)),
     }
+    answerRevision.current += 1
     setBusy('answer')
     setError(null)
     // The external-store render can lag the carrier as a timed call continues.
@@ -600,8 +650,7 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions, appendTo
   // Shared by the inline custom field and the optionless one: a multi-select
   // draft retains checked labels, while a single-select custom answer replaces
   // its selection. Enter continues the flow, Shift+Enter breaks a line.
-  const draftCustom = useCallback((event: ChangeEvent<HTMLTextAreaElement>): void => {
-    const value = event.target.value
+  const updateCustom = useCallback((value: string): void => {
     updateDraft(current => ({
       ...current,
       selected: question.multiSelect === true ? current.selected : [],
@@ -609,6 +658,15 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions, appendTo
       skipped: false,
     }))
   }, [question.multiSelect, updateDraft])
+  const draftCustom = useCallback((event: ChangeEvent<HTMLTextAreaElement>): void => {
+    updateCustom(event.target.value)
+  }, [updateCustom])
+
+  const answerActions: QuestionAnswerActionProps | undefined = card.channel !== 'none' && !card.closed
+    && !locked && question.intent === undefined
+    ? { index, delivery: pending.waterfallRevision, channel: card.channel, editor: answerEditor, revision: answerRevision,
+      pending, draft, updateCustom, takeTime, renderSlot }
+    : undefined
 
   const continueFromCustom = useCallback((event: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (event.key !== 'Enter' || event.shiftKey || isComposing(event)) return
@@ -810,9 +868,10 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions, appendTo
                     recorded answer used it; an empty disabled box with a
                     placeholder would read as somewhere to type. */}
                 {(review === undefined || draft.custom !== '') && (hasOptions
-                  ? <InlineAnswerRow custom={draft.custom} selectedCount={draft.selected.length}
-                    multiSelect={question.multiSelect === true} locked={locked} onChange={draftCustom}
-                    onKeyDown={continueFromCustom} t={t} />
+                  ? <InlineAnswerRow value={draft.custom} selectedCount={draft.selected.length}
+                    multiSelect={question.multiSelect === true} disabled={locked} onChange={draftCustom}
+                    onKeyDown={continueFromCustom} placeholder={t('custom.placeholder')} editor={answerEditor}
+                    actions={answerActions} />
                   : (
                     <CustomAnswerField
                       // A missing countdown does not imply an indefinite request:
@@ -827,6 +886,8 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions, appendTo
                       placeholder={t('custom.placeholder')}
                       onChange={draftCustom}
                       onKeyDown={continueFromCustom}
+                      editor={answerEditor}
+                      actions={answerActions}
                     />
                   ))}
               </div>

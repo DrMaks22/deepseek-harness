@@ -9,7 +9,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { AskUserQuestionAnswerItem } from '@deepseek-ai/dsh-user-questions/types'
-import { createWaterfallRequest, PendingQuestion, type QuestionCardSnapshot, type QuestionComposerProps } from '../src/client/contract/slots.ts'
+import { createWaterfallRequest, PendingQuestion, type QuestionAnswerActions, type QuestionCardSnapshot, type QuestionComposerProps } from '../src/client/contract/slots.ts'
 import { createQuestionDraftStore } from '../src/client/draft-store.ts'
 import { QuestionComposer as Composer, parseRecommendedLabel } from '../src/client/QuestionComposer.tsx'
 import { en, zh } from '../src/client/locales.ts'
@@ -811,6 +811,188 @@ describe('withdrawn request', () => {
 
     expect(appendToDraft).not.toHaveBeenCalled()
     expect(draftInstance.getSnapshot().progressByRequest[carrier.key]?.drafts[0]?.custom).toBe('稍后再答')
+  })
+})
+
+describe('question answer actions', () => {
+  function isAnswerActions(owner: object): owner is QuestionAnswerActions {
+    return 'captureInsertion' in owner && typeof owner.captureInsertion === 'function'
+      && 'holdWait' in owner && typeof owner.holdWait === 'function'
+  }
+
+  function accessory() {
+    let insertion: ((text: string) => boolean) | undefined
+    let holdWait: (() => void) | undefined
+    const renderSlot: QuestionComposerProps['renderSlot'] = (key, owner) => {
+      if (key !== 'conversation.question.answer.actions' || !isAnswerActions(owner)) return null
+      return <button type="button" onClick={() => {
+        insertion = owner.captureInsertion()
+        holdWait = owner.holdWait
+      }}>Capture draft</button>
+    }
+    return { renderSlot, insertion: () => insertion, start: () => holdWait?.() }
+  }
+
+  it.each([true, false])('inserts at the captured selection without taking unrelated focus (accessoryFocused=%s)', (accessoryFocused) => {
+    const { carrier, answer } = wait([{ id: 'note', question: 'Anything else?' }])
+    const { renderSlot, insertion } = accessory()
+    render(<QuestionComposer matched={carrier} {...kit} renderSlot={renderSlot} />)
+    const field = screen.getByPlaceholderText<HTMLTextAreaElement>(zh['custom.placeholder'])
+    fireEvent.change(field, { target: { value: 'before old after' } })
+    field.setSelectionRange(7, 10)
+    const trigger = screen.getByRole('button', { name: 'Capture draft' })
+    const focus = accessoryFocused ? trigger : screen.getByRole('button', { name: zh['action.skip'] })
+    fireEvent.click(trigger)
+    act(() => { focus.focus() })
+
+    act(() => { expect(insertion()?.('new')).toBe(true) })
+    expect(field.value).toBe('before new after')
+    expect([field.selectionStart, field.selectionEnd]).toEqual([10, 10])
+    expect(document.activeElement).toBe(accessoryFocused ? field : focus)
+    expect(answer).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('uses the regular option selection behavior when multiSelect=%s', (multiSelect) => {
+    const { carrier, answer } = wait([{
+      id: 'options', question: 'Which ones?', multiSelect, options: [{ label: 'Unit (Recommended)' }],
+    }])
+    const { renderSlot, insertion } = accessory()
+    render(<QuestionComposer matched={carrier} {...kit} renderSlot={renderSlot} />)
+    const option = screen.getByRole(multiSelect ? 'checkbox' : 'radio', { name: 'Unit' })
+    expect(option.getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(screen.getByRole('button', { name: 'Capture draft' }))
+    act(() => { expect(insertion()?.('Also build')).toBe(true) })
+    expect(screen.getByPlaceholderText<HTMLTextAreaElement>(zh['custom.placeholder']).value).toBe('Also build')
+    expect(option.getAttribute('aria-checked')).toBe(String(multiSelect))
+    expect(answer).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: commonZh.submit }))
+    expect(answer).toHaveBeenCalledWith(answerBatch([
+      { id: 'options', selected: multiSelect ? ['Unit'] : [], custom: 'Also build' },
+    ]))
+  })
+
+  it('rejects a captured insertion after editing and undoing the field', () => {
+    const { carrier } = wait()
+    const { renderSlot, insertion } = accessory()
+    render(<QuestionComposer matched={carrier} {...kit} renderSlot={renderSlot} />)
+    const field = screen.getByPlaceholderText<HTMLTextAreaElement>(zh['custom.placeholder'])
+    fireEvent.click(screen.getByRole('button', { name: 'Capture draft' }))
+    fireEvent.change(field, { target: { value: 'manual draft' } })
+    fireEvent.change(field, { target: { value: '' } })
+    act(() => { expect(insertion()?.('old result')).toBe(false) })
+    expect(field.value).toBe('')
+  })
+
+  it('holds the timed wait on start, without invalidating the captured insertion', () => {
+    const { carrier } = wait(QUESTIONS, Date.now() + 30_000)
+    const { renderSlot, insertion, start } = accessory()
+    try {
+      render(<QuestionComposer matched={carrier} {...kit} renderSlot={renderSlot} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Capture draft' }))
+      expect(carrier.snapshot().countdown?.running).toBe(true)
+      act(start)
+      expect(carrier.snapshot()).toMatchObject({ waitState: 'waiting', countdown: { running: false } })
+      act(() => { expect(insertion()?.('still the same capture')).toBe(true) })
+      expect(draftInstance.getSnapshot().progressByRequest[carrier.key]?.wait).toBe('waiting')
+    } finally {
+      carrier.close()
+    }
+  })
+
+  it('rejects both a late start and result after the same question is reopened', () => {
+    const { carrier } = wait(QUESTIONS, Date.now() + 30_000)
+    const { renderSlot, insertion, start } = accessory()
+    try {
+      render(<QuestionComposer matched={carrier} {...kit} renderSlot={renderSlot} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Capture draft' }))
+      fireEvent.click(screen.getByLabelText(zh['nav.next']))
+      fireEvent.click(screen.getByLabelText(zh['nav.prev']))
+      expect(screen.getByRole('button', { name: 'Capture draft' })).toBeTruthy()
+      act(start)
+      expect(carrier.snapshot().countdown?.running).toBe(true)
+      act(() => { expect(insertion()?.('old result')).toBe(false) })
+      expect(screen.getByPlaceholderText<HTMLTextAreaElement>(zh['custom.placeholder']).value).toBe('')
+    } finally {
+      carrier.close()
+    }
+  })
+
+  it('rejects the old delivery immediately when a new waterfall attaches to the same card', () => {
+    const carrier = new PendingQuestion(SID, QUESTIONS, brandString<ToolCallId>('reattached-question'))
+    const first = createWaterfallRequest(undefined, undefined, (channel) => { carrier.detachWaterfall(channel) })
+    const second = createWaterfallRequest(undefined, undefined, (channel) => { carrier.detachWaterfall(channel) })
+    carrier.attachWaterfall(first.channel)
+    const takeTime = vi.spyOn(carrier, 'takeTime')
+    const { renderSlot, insertion, start } = accessory()
+    render(<QuestionComposer matched={carrier} {...kit} renderSlot={renderSlot} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Capture draft' }))
+
+    act(() => {
+      carrier.attachWaterfall(second.channel)
+      start()
+      expect(insertion()?.('from the first delivery')).toBe(false)
+    })
+    expect(takeTime).not.toHaveBeenCalled()
+    expect(screen.queryByDisplayValue('from the first delivery')).toBeNull()
+    act(() => {
+      first.channel.resolve({ answers: [] })
+      second.channel.resolve({ answers: [] })
+    })
+  })
+
+  it.each(['busy', 'closed', 'collapsed', 'replaced', 'unmounted'] as const)(
+    'retires a captured edit when the card is %s', (change) => {
+      const { carrier, answer } = wait([{ id: 'note', question: 'Anything else?' }])
+      const takeTime = vi.spyOn(carrier, 'takeTime')
+      const { renderSlot, insertion, start } = accessory()
+      const view = render(<QuestionComposer matched={carrier} {...kit} renderSlot={renderSlot} />)
+      const field = screen.getByPlaceholderText<HTMLTextAreaElement>(zh['custom.placeholder'])
+      fireEvent.change(field, { target: { value: 'initial' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Capture draft' }))
+      if (change === 'busy') {
+        answer.mockImplementationOnce(() => new Promise(() => {}))
+        fireEvent.click(screen.getByRole('button', { name: commonZh.submit }))
+      } else if (change === 'closed') act(() => { carrier.close() })
+      else if (change === 'collapsed') fireEvent.click(screen.getByLabelText(zh['nav.minimize']))
+      else if (change === 'replaced') {
+        const other = wait([{ id: 'note', question: 'A different request?' }])
+        view.rerender(<QuestionComposer matched={other.carrier} {...kit} renderSlot={renderSlot} />)
+      } else view.unmount()
+
+      if (change !== 'replaced') expect(screen.queryByRole('button', { name: 'Capture draft' })).toBeNull()
+      act(start)
+      expect(takeTime).not.toHaveBeenCalled()
+      act(() => { expect(insertion()?.('late result')).toBe(false) })
+      expect(screen.queryByDisplayValue('late result')).toBeNull()
+    },
+  )
+
+  it('withholds the accessory for unclaimed, settled, approval and plan questions', () => {
+    const watched: PendingQuestion[] = [
+      new PendingQuestion(SID, QUESTIONS),
+      new PendingQuestion(SID, QUESTIONS, undefined, undefined, [
+        { id: 'profile', selected: [], custom: 'Recorded answer' },
+      ]),
+      wait([{
+        id: 'approval', question: 'Allow?', detail: 'Scope', options: [{ label: 'Allow' }, { label: 'Deny' }],
+        intent: { kind: 'approval', approve: 'Allow', reject: 'Deny' },
+      }]).carrier,
+      wait([{
+        id: 'plan', question: 'Approve plan?', detail: '# Plan', options: [{ label: 'Approve' }, { label: 'Revise' }],
+        intent: { kind: 'plan-review', approve: 'Approve' },
+      }]).carrier,
+      wait([{
+        id: 'plan', question: 'Review plan options?', detail: '# Plan', multiSelect: true,
+        options: [{ label: 'Approve' }, { label: 'Revise' }], intent: { kind: 'plan-review', approve: 'Approve' },
+      }]).carrier,
+    ]
+    const { renderSlot } = accessory()
+    for (const carrier of watched) {
+      const view = render(<QuestionComposer matched={carrier} {...kit} renderSlot={renderSlot} />)
+      expect(screen.queryByRole('button', { name: 'Capture draft' })).toBeNull()
+      view.unmount()
+    }
   })
 })
 

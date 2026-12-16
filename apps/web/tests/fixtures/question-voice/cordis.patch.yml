@@ -1,0 +1,4 @@
+- id: speech-to-text-sensevoice
+  disabled: true
+- id: speech-to-text-deepseek
+  disabled: true

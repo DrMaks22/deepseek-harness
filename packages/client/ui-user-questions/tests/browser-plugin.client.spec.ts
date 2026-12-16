@@ -826,12 +826,14 @@ describe('apply', () => {
     const b = await bench(true, [CONTINUED])
     const card = b.pending.getSnapshot()[0]!
     expect(b.slots.entries('conversation.composer')).toHaveLength(1)
+    expect(b.slots.spec('conversation.question.answer.actions')).toMatchObject({ kind: 'list', scope: 'session' })
 
     await b.fiber.dispose()
 
     // Teardown drops every card, hidden ones included: a hidden card is not in
     // the pending-interaction registry, so nothing else would end its request.
     expect(b.slots.entries('conversation.composer')).toHaveLength(0)
+    expect(b.slots.spec('conversation.question.answer.actions')).toBeUndefined()
     expect(b.pending.getSnapshot()).toEqual([])
     expect(card.snapshot().closed).toBe(true)
 

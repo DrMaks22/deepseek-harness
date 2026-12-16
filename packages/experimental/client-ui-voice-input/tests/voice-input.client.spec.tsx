@@ -8,7 +8,7 @@ import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { SpeechPreparationState, SpeechProviderId, Transcript } from '@deepseek-ai/dsh-experimental-speech-to-text/types'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
-import { VoiceInput, type VoiceInputProps } from '../src/client/VoiceInput.tsx'
+import { QuestionVoiceInput, VoiceInput, type VoiceInputProps } from '../src/client/VoiceInput.tsx'
 import { RecordingError, Recording } from '../src/client/audio.ts'
 import type { SpeechReadiness } from '../src/client/readiness.ts'
 import { zh } from '../src/client/locales.ts'
@@ -18,7 +18,7 @@ beforeEach(() => { vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1)); vi.st
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals() })
 const id = 'sensevoice-local' as SpeechProviderId
 const transcript: Transcript = { text: '检查 TypeScript 类型', audioSeconds: 2, inferenceSeconds: 0.4 }
-function fixture(recording?: Recording, navigable = true) {
+function fixture(recording?: Recording, navigable = true, question = false) {
   const capture = Object.assign(new Recording(() => {}), { start: vi.fn<Recording['start']>(async () => {}), stop: vi.fn(async () => new Uint8Array(48)),
     amplitude: () => 0, dispose: vi.fn(async () => {}) })
   const inputActions = { notify: vi.fn(), insertQuote: () => false,
@@ -38,8 +38,12 @@ function fixture(recording?: Recording, navigable = true) {
     usePluginNavigation: bindSnapshotSelector(createSnapshotStore(navigable)),
     useAccountSignIn: bindSnapshotSelector(createSnapshotStore(false)), signIn: vi.fn(),
     t: makeTranslate(zh, commonZh) }
-  const view = render(<VoiceInput {...props} />)
-  return { props, capture, inputActions, readiness, transcribe, view }
+  const writeAnswer = vi.fn<(text: string) => boolean>(() => true)
+  const captureInsertion = vi.fn<() => ((text: string) => boolean) | undefined>(() => writeAnswer)
+  const holdWait = vi.fn()
+  const questionInput = (key: string) => <QuestionVoiceInput key={key} {...props} captureInsertion={captureInsertion} holdWait={holdWait} />
+  const view = render(question ? questionInput('first') : <VoiceInput {...props} />)
+  return { props, capture, inputActions, readiness, transcribe, view, writeAnswer, captureInsertion, holdWait, questionInput }
 }
 async function start(): Promise<void> {
   fireEvent.click(screen.getByRole('button', { name: zh.start }))
@@ -62,6 +66,61 @@ it('clicks to record, shows measured audio, and stops to insert without sending 
   expect(b.inputActions.notify).not.toHaveBeenCalled()
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(b.props.onActiveChange).toHaveBeenLastCalledWith(false)
+})
+
+it('waits while dictating and inserts only into the scoped answer draft', async () => {
+  const b = fixture(undefined, true, true), permission = Promise.withResolvers<undefined>()
+  b.capture.start.mockReturnValueOnce(permission.promise)
+  fireEvent.click(screen.getByRole('button', { name: zh.start }))
+  expect(b.captureInsertion).toHaveBeenCalledOnce()
+  expect(b.holdWait).not.toHaveBeenCalled()
+  permission.resolve(undefined)
+  await screen.findByRole('button', { name: zh.stop })
+  expect(b.holdWait).toHaveBeenCalledOnce()
+  stop()
+  await waitFor(() => { expect(b.writeAnswer).toHaveBeenCalledWith(transcript.text) })
+  expect(b.inputActions.insertText).not.toHaveBeenCalled()
+  expect(b.inputActions.submit).not.toHaveBeenCalled()
+})
+
+it('retains a transcript after an edit and inserts only on explicit request', async () => {
+  const b = fixture(undefined, true, true)
+  b.writeAnswer.mockReturnValueOnce(false)
+  await start(); stop()
+  const insert = await screen.findByRole('button', { name: zh.insert })
+  expect(b.captureInsertion).toHaveBeenCalledOnce()
+  fireEvent.click(insert)
+  expect(b.captureInsertion).toHaveBeenCalledTimes(2)
+  expect(b.writeAnswer).toHaveBeenNthCalledWith(2, transcript.text)
+  expect(b.inputActions.submit).not.toHaveBeenCalled()
+})
+
+it('keeps focus inside the question recording controls when keyboard activation replaces a button', async () => {
+  fixture(undefined, true, true)
+  const mic = screen.getByRole('button', { name: zh.start })
+  mic.focus()
+  fireEvent.click(mic)
+  const stopButton = await screen.findByRole('button', { name: zh.stop })
+  const cancel = screen.getByRole('button', { name: zh.cancel })
+  expect(document.activeElement).toBe(cancel)
+  stopButton.focus()
+  fireEvent.click(stopButton)
+  expect(document.activeElement).toBe(cancel)
+  fireEvent.click(cancel)
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: zh.start }))
+})
+
+it('cancels a pending transcript when another question in the same Session replaces the field', async () => {
+  const b = fixture(undefined, true, true), result = Promise.withResolvers<RemoteResult<Transcript>>()
+  b.transcribe.mockReturnValueOnce(result.promise)
+  await start(); stop()
+  await waitFor(() => { expect(b.transcribe).toHaveBeenCalledOnce() })
+  b.view.rerender(b.questionInput('second'))
+  expect(b.transcribe.mock.calls[0]?.[1].aborted).toBe(true)
+  result.resolve({ ok: true, value: transcript })
+  await act(async () => {})
+  expect(b.writeAnswer).not.toHaveBeenCalled()
+  expect(screen.queryByRole('button', { name: zh.insert })).toBeNull()
 })
 
 it.each(['cancel', 'escape', 'blur', 'hidden'])('releases a recording without transcription on %s', async (how) => {

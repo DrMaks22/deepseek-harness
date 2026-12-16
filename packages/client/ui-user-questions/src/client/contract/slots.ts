@@ -19,7 +19,21 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface SlotMap {
     /** Actions for the exact plan under review; approval remains with the question composer. */
     'conversation.plan-review.actions': { kind: 'list'; scope: 'session'; owner: { review: PlanReview; requestKey: PendingQuestion['key'] } }
+    /** Compact, trailing actions beside an editable question's text field. */
+    'conversation.question.answer.actions': { kind: 'list'; scope: 'session'; owner: QuestionAnswerActions }
   }
+}
+
+/** Draft-only actions for one mounted occurrence of one question. */
+export interface QuestionAnswerActions {
+  /**
+   * Capture the current text selection before an asynchronous action starts.
+   * @returns An insertion which takes replacement `text` and returns true only if it was applied to the draft;
+   * undefined if the field is no longer editable. A draft edit or leaving that question invalidates the insertion.
+   */
+  captureInsertion: () => ((text: string) => boolean) | undefined
+  /** Use the card's Take time action when the asynchronous activity actually starts; does nothing on a stale question. */
+  holdWait: () => void
 }
 
 /** One structured answer batch covering every question of the request. */
@@ -258,6 +272,7 @@ export class PendingQuestion {
 
   #state: UserQuestionState = 'open'
   #waterfall: QuestionWaterfallChannel | undefined
+  #waterfallRevision = 0
   #rpc: QuestionRpcChannel | undefined
   #seat: QuestionSeat | undefined
   #autoReject: QuestionCardSnapshot['autoReject']
@@ -335,6 +350,9 @@ export class PendingQuestion {
   /** Observable snapshot read by the renderer's keyed Hook. */
   readonly getSnapshot = this.snapshot
 
+  /** The live delivery identity, which changes when the waterfall is attached or replaced. */
+  get waterfallRevision(): number { return this.#waterfallRevision }
+
   private createSnapshot(): QuestionCardSnapshot {
     const channel = this.#waterfall !== undefined
       ? 'waterfall'
@@ -399,6 +417,7 @@ export class PendingQuestion {
    * @param channel - request channel created by {@link createWaterfallRequest}.
    */
   attachWaterfall(channel: QuestionWaterfallChannel): void {
+    if (this.#waterfall !== channel) this.#waterfallRevision += 1
     this.#waterfall = channel
     this.#withdrawn = false
     this.#timedWait = channel.deadline !== undefined
@@ -612,7 +631,7 @@ export type QuestionWait = PendingQuestion
 export type QuestionComposerProps =
   PropsRuntime<'conversation.composer'>
   & PropsStore<ReturnType<typeof createQuestionDraftStore>>
-  & PropsRenderSlots<'conversation.plan-review.actions'>
+  & PropsRenderSlots<'conversation.plan-review.actions' | 'conversation.question.answer.actions'>
   & InjectFace<{
     keyedHooks: { questionCard: (key: string) => PendingQuestion | undefined }
     /** Add text as new paragraphs after the Session composer's draft; a composer that is sending, or a released Session, drops it. */

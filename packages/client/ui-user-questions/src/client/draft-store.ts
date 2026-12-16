@@ -25,12 +25,34 @@ export interface QuestionDraftProgress {
   wait?: 'editing' | 'waiting'
 }
 
+/**
+ * Check that persisted progress describes this question batch.
+ * @param value - persisted progress.
+ * @param questionCount - size of the current batch.
+ * @returns whether the position, answers, and wait choice can be restored.
+ */
+export function isQuestionDraftProgress(value: unknown, questionCount: number): value is QuestionDraftProgress {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const progress = value as Record<string, unknown>
+  if (typeof progress.index !== 'number' || !Number.isInteger(progress.index)
+    || progress.index < 0 || progress.index >= questionCount
+    || !Array.isArray(progress.drafts) || progress.drafts.length !== questionCount
+    || (progress.wait !== undefined && progress.wait !== 'editing' && progress.wait !== 'waiting')) return false
+  return progress.drafts.every((item: unknown) => {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) return false
+    const draft = item as Record<string, unknown>
+    return Array.isArray(draft.selected) && draft.selected.every((label: unknown) => typeof label === 'string')
+      && typeof draft.custom === 'string' && typeof draft.skipped === 'boolean'
+  })
+}
+
 interface QuestionDraftState {
   progressByRequest: Record<string, QuestionDraftProgress>
 }
 
 type QuestionDraftActions = {
   replace: (draft: QuestionDraftState, requestKey: string, progress: QuestionDraftProgress) => void
+  holdWait: (draft: QuestionDraftState, requestKey: string, fallback: QuestionDraftProgress) => void
   clear: (draft: QuestionDraftState, requestKey: string) => void
   prune: (draft: QuestionDraftState, keep: readonly string[]) => void
 }
@@ -47,6 +69,12 @@ export function createQuestionDraftStore(): EngineStoreHandle<QuestionDraftState
     actions: {
       replace: (draft, requestKey, progress) => {
         draft.progressByRequest[requestKey] = progress
+      },
+      holdWait: (draft, requestKey, fallback) => {
+        const progress = draft.progressByRequest[requestKey]
+        if (!isQuestionDraftProgress(progress, fallback.drafts.length)) {
+          draft.progressByRequest[requestKey] = { ...fallback, wait: 'waiting' }
+        } else progress.wait = 'waiting'
       },
       clear: (draft, requestKey) => {
         draft.progressByRequest = Object.fromEntries(

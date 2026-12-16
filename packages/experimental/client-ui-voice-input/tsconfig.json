@@ -24,6 +24,9 @@
       "path": "../../client/ui-conversation/tsconfig.client.json"
     },
     {
+      "path": "../../client/ui-user-questions/tsconfig.client.json"
+    },
+    {
       "path": "../../client/ui-primitives"
     },
     {

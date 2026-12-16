@@ -1,0 +1,9 @@
+version: 1
+scenario: question-voice
+profile: web
+composition: web-default
+recording: authored
+header:
+  class: web-default
+session:
+  source: ../question-composer/session.v4.jsonl
