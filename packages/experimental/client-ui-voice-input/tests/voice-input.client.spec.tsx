@@ -45,11 +45,11 @@ function fixture(recording?: Recording, navigable = true, question = false) {
   const view = render(question ? questionInput('first') : <VoiceInput {...props} />)
   return { props, capture, inputActions, readiness, transcribe, view, writeAnswer, captureInsertion, holdWait, questionInput }
 }
-async function start(): Promise<void> {
+async function start(stopLabel: string = zh.stop): Promise<void> {
   fireEvent.click(screen.getByRole('button', { name: zh.start }))
-  await screen.findByRole('button', { name: zh.stop })
+  await screen.findByRole('button', { name: stopLabel })
 }
-function stop(): void { fireEvent.click(screen.getByRole('button', { name: zh.stop })) }
+function stop(stopLabel: string = zh.stop): void { fireEvent.click(screen.getByRole('button', { name: stopLabel })) }
 
 it('clicks to record, shows measured audio, and stops to insert without sending or a popup', async () => {
   const b = fixture()
@@ -75,9 +75,12 @@ it('waits while dictating and inserts only into the scoped answer draft', async 
   expect(b.captureInsertion).toHaveBeenCalledOnce()
   expect(b.holdWait).not.toHaveBeenCalled()
   permission.resolve(undefined)
-  await screen.findByRole('button', { name: zh.stop })
+  const stopButton = await screen.findByRole('button', { name: zh.stopShort })
+  expect(stopButton.textContent).toBe(zh.stopShort)
+  expect(screen.getByRole('status').textContent).toBe(zh.recording)
+  expect(screen.queryByRole('img', { name: zh.recording })).toBeNull()
   expect(b.holdWait).toHaveBeenCalledOnce()
-  stop()
+  stop(zh.stopShort)
   await waitFor(() => { expect(b.writeAnswer).toHaveBeenCalledWith(transcript.text) })
   expect(b.inputActions.insertText).not.toHaveBeenCalled()
   expect(b.inputActions.submit).not.toHaveBeenCalled()
@@ -86,7 +89,7 @@ it('waits while dictating and inserts only into the scoped answer draft', async 
 it('retains a transcript after an edit and inserts only on explicit request', async () => {
   const b = fixture(undefined, true, true)
   b.writeAnswer.mockReturnValueOnce(false)
-  await start(); stop()
+  await start(zh.stopShort); stop(zh.stopShort)
   const insert = await screen.findByRole('button', { name: zh.insert })
   expect(b.captureInsertion).toHaveBeenCalledOnce()
   fireEvent.click(insert)
@@ -100,7 +103,7 @@ it('keeps focus inside the question recording controls when keyboard activation 
   const mic = screen.getByRole('button', { name: zh.start })
   mic.focus()
   fireEvent.click(mic)
-  const stopButton = await screen.findByRole('button', { name: zh.stop })
+  const stopButton = await screen.findByRole('button', { name: zh.stopShort })
   const cancel = screen.getByRole('button', { name: zh.cancel })
   expect(document.activeElement).toBe(cancel)
   stopButton.focus()
@@ -113,7 +116,7 @@ it('keeps focus inside the question recording controls when keyboard activation 
 it('cancels a pending transcript when another question in the same Session replaces the field', async () => {
   const b = fixture(undefined, true, true), result = Promise.withResolvers<RemoteResult<Transcript>>()
   b.transcribe.mockReturnValueOnce(result.promise)
-  await start(); stop()
+  await start(zh.stopShort); stop(zh.stopShort)
   await waitFor(() => { expect(b.transcribe).toHaveBeenCalledOnce() })
   b.view.rerender(b.questionInput('second'))
   expect(b.transcribe.mock.calls[0]?.[1].aborted).toBe(true)

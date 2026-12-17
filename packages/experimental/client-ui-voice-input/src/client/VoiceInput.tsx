@@ -291,17 +291,20 @@ function DictationControl({ sessionId, captureInsertion, holdWait, locked, onAct
       onSignIn={signInPresent ? requestSignIn : undefined}
       onUseLocal={local === undefined ? undefined : applyLocal} t={t} />
   </>
-  const rowClass = [css.captureRow, compact && css.compactCaptureRow, compact && phase === 'feedback' && css.compactFeedback].filter(Boolean).join(' ')
+  const rowClass = [css.captureRow, compact && css.compactCaptureRow, compact && phase === 'recording' && css.compactRecording,
+    compact && phase === 'feedback' && css.compactFeedback].filter(Boolean).join(' ')
+  const cancelLabel = t(pending ? 'discard' : 'cancel')
+  const cancelControl = <Button ref={bindCancel} type="button" className={css.roundButton} size="sm" aria-label={cancelLabel}
+    onClick={cancel}><IconCloseOutlineRegular size={14} /></Button>
   return <div ref={controls} className={rowClass} data-voice-activity={compact ? undefined : phase}>
-    <Button ref={bindCancel} type="button" className={css.roundButton} size="sm" aria-label={t(pending ? 'discard' : 'cancel')}
-      onClick={cancel}><IconCloseOutlineRegular size={14} /></Button>
-    {phase === 'recording' ? <Waveform recording={current.current?.capture} label={t('recording')} />
-      : <span className={css.activityMessage} role="status" title={pending || message}>
+    {compact ? <Tooltip label={cancelLabel} disabled={phase !== 'recording'} side="top" portal>{cancelControl}</Tooltip> : cancelControl}
+    {phase === 'recording' && !compact ? <Waveform recording={current.current?.capture} label={t('recording')} />
+      : <span className={phase === 'recording' ? `${css.activityMessage} ${css.recordingStatus}` : css.activityMessage} role="status" title={pending || message}>
         {(phase === 'requesting' || phase === 'transcribing') && <StateDot state="ongoing" />}
-        {phase === 'feedback' ? message : t(phase === 'requesting' ? 'requesting'
+        {phase === 'feedback' ? message : t(phase === 'recording' ? 'recording' : phase === 'requesting' ? 'requesting'
           : provider?.preparation.phase === 'waking' ? 'wakingShort' : current.current?.cloud === true ? 'transcribingCloud' : 'transcribingShort')}</span>}
-    {phase === 'recording' && <Button type="button" className={css.roundButton} size="sm" aria-label={t('stop')}
-      onClick={stopRecording}><IconStopFillRegular size={14} /></Button>}
+    {phase === 'recording' && <Button type="button" className={compact ? css.compactStop : css.roundButton} size="sm" aria-label={compact ? undefined : t('stop')}
+      onClick={stopRecording}><IconStopFillRegular size={14} />{compact && t('stopShort')}</Button>}
     {phase === 'feedback' && action !== undefined && <Button className={css.inlineAction} size="sm" type="button"
       onClick={action.kind === 'sign-in' ? requestSignIn : applyActionProvider}>
       {t(action.kind === 'sign-in' ? 'signIn' : 'useLocal')}</Button>}
