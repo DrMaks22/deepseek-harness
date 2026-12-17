@@ -507,6 +507,8 @@
   display: flex;
   flex-wrap: wrap;
   min-width: 0;
+  /* Accessory rows can use the answer width rather than the viewport width. */
+  container-type: inline-size;
   --dsh-answer-field-padding: 0;
 }
 
